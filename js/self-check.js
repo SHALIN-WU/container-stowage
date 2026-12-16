@@ -31,6 +31,9 @@ import {
   visibleBoxes,
   volumeRate,
 } from "./scene3d.js?v=2.1";
+import * as pdfjsLib from "../vendor/pdf.min.mjs";
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdf.worker.min.mjs", import.meta.url).href;
 
 const results = [];
 
@@ -331,11 +334,9 @@ check(
   JSON.stringify(subheader)
 );
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = "vendor/pdf.worker.min.js";
-
 const response = await fetch("sample/packing-list.pdf");
 const bytes = new Uint8Array(await response.arrayBuffer());
-const task = pdfjsLib.getDocument({ data: bytes });
+const task = pdfjsLib.getDocument({ data: bytes, isEvalSupported: false });
 const doc = await task.promise;
 const extracted = [];
 for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {

@@ -3,8 +3,9 @@ import { buildLayout, canTip, cogText, endHangText, sideOverhangText, stackedHei
 import { lineMetrics, parseTextItems, summarize } from "./parser.js?v=2.1";
 import { CONTAINERS, planLabel, suggestPlans, unplannedNote } from "./planner.js?v=2.1";
 import { createSceneView } from "./scene3d.js?v=2.1";
+import * as pdfjsLib from "../vendor/pdf.min.mjs";
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = "vendor/pdf.worker.min.js";
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdf.worker.min.mjs", import.meta.url).href;
 
 const stage = document.querySelector("#stage");
 const stepItems = [...document.querySelectorAll(".steps li")];
@@ -1923,7 +1924,7 @@ function asEditable(row) {
 }
 
 async function extractItems(buffer) {
-  const task = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
+  const task = pdfjsLib.getDocument({ data: new Uint8Array(buffer), isEvalSupported: false });
   const doc = await task.promise;
   const items = [];
   for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {
