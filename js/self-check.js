@@ -1,4 +1,4 @@
-import { auditLayout, buildLayout, canTip, centerOfGravity, cogText, endHangText, sideOverhangText, stackedHeightText } from "./packer.js?v=2.1";
+import { auditLayout, buildLayout, canTip, centerOfGravity, cogText, endHangText, sideOverhangText, stackedHeightText } from "./packer.js?v=2.2";
 import {
   FIRST_OCR_LOAD,
   OCR_NOTICE,
@@ -12,7 +12,7 @@ import {
   wordToItems,
 } from "./convert.js?v=2.1";
 import { parseTextItems, summarize } from "./parser.js?v=2.1";
-import { CONTAINERS, planLabel, suggestPlans, unplannedNote } from "./planner.js?v=2.1";
+import { CONTAINERS, ROAD_LIMITS, formatRoadOverLine, planLabel, suggestPlans, unplannedNote } from "./planner.js?v=2.5";
 import {
   PLAY_SPEEDS,
   auditScene,
@@ -30,7 +30,7 @@ import {
   unionAabb,
   visibleBoxes,
   volumeRate,
-} from "./scene3d.js?v=2.1";
+} from "./scene3d.js?v=2.5";
 import * as pdfjsLib from "../vendor/pdf.min.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdf.worker.min.mjs", import.meta.url).href;
@@ -60,7 +60,7 @@ const small = suggestPlans(22.87, 1330);
 check("小票有三個方案", small.length === 3);
 check("小票建議 1 個 20GP", small[0] && small[0].id === "20GPx1", planLabel(small[0] || { counts: [] }));
 check("小票剩餘空間 10.33", small[0] && small[0].remainCbm === 10.33, String(small[0] && small[0].remainCbm));
-check("小票剩餘載重 26870", small[0] && small[0].remainKg === 26870, String(small[0] && small[0].remainKg));
+check("小票剩餘載重 16670", small[0] && small[0].remainKg === 16670, String(small[0] && small[0].remainKg));
 check(
   "備選櫃型不同",
   new Set(small.map((plan) => plan.signature)).size === 3
@@ -71,8 +71,210 @@ check("大票建議 2 個 40HQ", bulky[0] && bulky[0].id === "40HQx2", bulky[0] 
 check("大票剩餘空間 2.6", bulky[0] && bulky[0].remainCbm === 2.6, String(bulky[0] && bulky[0].remainCbm));
 
 const heavy = suggestPlans(10, 50000);
-check("重貨建議 2 個 20GP", heavy[0] && heavy[0].id === "20GPx2", heavy[0] && heavy[0].id);
-check("重貨載重放得下", heavy[0] && heavy[0].remainKg >= 0);
+check(
+  "重貨建議 3 個 20GP",
+  heavy[0] && heavy[0].id === "20GPx3" && heavy[0].remainKg === 4000,
+  heavy[0] && `${heavy[0].id} remain=${heavy[0].remainKg}`
+);
+
+check(
+  "陸運限重設定",
+  ROAD_LIMITS.enabled === true &&
+    ROAD_LIMITS.dual20TotalKg === 22000 &&
+    ROAD_LIMITS.byCode["20GP"] === 18000 &&
+    ROAD_LIMITS.byCode["20OT"] === 18000 &&
+    ROAD_LIMITS.byCode["20FR"] === 18000 &&
+    ROAD_LIMITS.byCode["40GP"] === 24000 &&
+    ROAD_LIMITS.byCode["40HQ"] === 24000 &&
+    ROAD_LIMITS.byCode["40OT"] === 21000 &&
+    ROAD_LIMITS.byCode["40FR"] === 21000
+);
+check(
+  "樣本小票帶陸運資訊且未超重",
+  small[0] &&
+    small[0].roadEnabled &&
+    small[0].has20 &&
+    small[0].roadOver === false &&
+    small[0].avgCargoKg === 1330 &&
+    small[0].roadClasses.some((item) => item.code === "20GP" && item.limitKg === 18000)
+);
+const road20t = suggestPlans(10, 20000);
+check(
+  "2 萬公斤一般貨建議 1 個 40GP 且沒有紅字",
+  road20t[0] &&
+    road20t[0].id === "40GPx1" &&
+    road20t[0].roadOver === false &&
+    road20t[0].has20 === false &&
+    road20t[0].avgCargoKg === 20000 &&
+    road20t[0].roadClasses.some((item) => item.code === "40GP" && item.limitKg === 24000),
+  road20t.map((plan) => plan.id).join(", ")
+);
+check("2 萬公斤備選含 2 個 20GP", road20t.some((plan) => plan.id === "20GPx2"), road20t.map((plan) => plan.id).join(", "));
+const piece25 = [{ name: "重件", l: "100", w: "100", h: "100", qty: "1", unitKg: "25000" }];
+const piece25Totals = summarize(piece25);
+const piece25Plans = suggestPlans(piece25Totals.cbm, piece25Totals.kg, { rows: piece25 });
+const piece25Bin = piece25Plans[0] && piece25Plans[0].roadBins.find((bin) => bin.code === "40GP");
+check(
+  "單件 25 噸建議 1 個 40GP，超重 1,000",
+  piece25Plans[0] &&
+    piece25Plans[0].id === "40GPx1" &&
+    piece25Plans[0].containerCount === 1 &&
+    piece25Plans[0].roadEstimate === false &&
+    piece25Plans[0].roadOver &&
+    piece25Bin &&
+    piece25Bin.kg === 25000 &&
+    piece25Bin.limitKg === 24000 &&
+    formatRoadOverLine(piece25Bin) === "第 1 櫃 40GP 實際 25,000 kg，超過陸運限重 1,000 kg",
+  piece25Plans.map((plan) => `${plan.id}:${JSON.stringify(plan.roadBins)}`).join(" | ")
+);
+const wideFr = [{ name: "超寬鋼構", l: "800", w: "300", h: "150", qty: "1", unitKg: "22000", tippable: false }];
+const wideFrTotals = summarize(wideFr);
+const wideFrPlans = suggestPlans(wideFrTotals.cbm, wideFrTotals.kg, { rows: wideFr });
+const wideFrBin = wideFrPlans[0] && wideFrPlans[0].roadBins.find((bin) => bin.code === "40FR");
+check(
+  "超寬 2.2 萬公斤建議 1 個 40FR，超重 1,000",
+  wideFrPlans[0] &&
+    wideFrPlans[0].id === "40FRx1" &&
+    wideFrPlans[0].containerCount === 1 &&
+    wideFrPlans.every((plan) => plan.counts.every((part) => part.code !== "20FR")) &&
+    wideFrPlans[0].roadOver &&
+    wideFrPlans[0].roadEstimate === false &&
+    wideFrPlans[0].roadClasses.some((item) => item.code === "40FR" && item.limitKg === 21000) &&
+    wideFrBin &&
+    wideFrBin.kg === 22000 &&
+    wideFrBin.limitKg === 21000 &&
+    formatRoadOverLine(wideFrBin) === "第 1 櫃 40FR 實際 22,000 kg，超過陸運限重 1,000 kg",
+  wideFrPlans.map((plan) => `${plan.id}:${JSON.stringify(plan.roadBins)}`).join(" | ")
+);
+const mixHeavy = [
+  { name: "重件", l: "100", w: "100", h: "100", qty: "1", unitKg: "25000" },
+  { name: "一般貨", l: "100", w: "100", h: "100", qty: "1", unitKg: "10000" },
+];
+const mixHeavyTotals = summarize(mixHeavy);
+const mixHeavyPlans = suggestPlans(mixHeavyTotals.cbm, mixHeavyTotals.kg, { rows: mixHeavy });
+const mixHeavyLayout = buildLayout(mixHeavyPlans[0], mixHeavy);
+const mixHost = mixHeavyLayout.containers.find((bin) => bin.code === "40GP");
+const mixRest = mixHeavyLayout.containers.find((bin) => bin.code === "20GP");
+check(
+  "25 噸加 1 萬公斤：重貨獨占 1 個 40GP，其餘進 20GP",
+  mixHeavyPlans[0] &&
+    mixHeavyPlans[0].id === "40GPx1+20GPx1" &&
+    mixHeavyPlans[0].containerCount === 2 &&
+    mixHeavyLayout.unpacked.length === 0 &&
+    mixHost &&
+    mixHost.placed.length === 1 &&
+    mixHost.kg === 25000 &&
+    mixRest &&
+    mixRest.placed.length === 1 &&
+    mixRest.kg === 10000,
+  mixHeavyPlans.map((plan) => plan.id).join(", ") +
+    " | " +
+    mixHeavyLayout.containers.map((bin) => `${bin.code}:${bin.kg}/${bin.placed.length}`).join(", ")
+);
+const shareRows = [
+  { name: "重件", l: "100", w: "100", h: "100", qty: "1", unitKg: "25000" },
+  { name: "小件", l: "50", w: "50", h: "50", qty: "1", unitKg: "500" },
+];
+const shareTotals = summarize(shareRows);
+const sharePlans = suggestPlans(shareTotals.cbm, shareTotals.kg, { rows: shareRows });
+const shareLayout = buildLayout(sharePlans[0], shareRows);
+const shareHost = shareLayout.containers.find((bin) => bin.code === "40GP");
+check(
+  "宿主櫃海運還有空間也不併放其他貨",
+  sharePlans[0] &&
+    sharePlans[0].containerCount === 2 &&
+    shareLayout.unpacked.length === 0 &&
+    shareHost &&
+    shareHost.placed.length === 1 &&
+    shareHost.kg === 25000 &&
+    shareLayout.containers.some((bin) => bin.code !== "40GP" && bin.placed.some((box) => box.item.kg === 500)),
+  sharePlans.map((plan) => plan.id).join(", ") +
+    " | " +
+    shareLayout.containers.map((bin) => `${bin.code}:${bin.kg}/${bin.placed.length}`).join(", ")
+);
+const two25 = [{ name: "重件", l: "100", w: "100", h: "100", qty: "2", unitKg: "25000" }];
+const two25Totals = summarize(two25);
+const two25Plans = suggestPlans(two25Totals.cbm, two25Totals.kg, { rows: two25 });
+check(
+  "兩件各 25 噸各占 1 個 40GP",
+  two25Plans[0] &&
+    two25Plans[0].id === "40GPx2" &&
+    two25Plans[0].containerCount === 2 &&
+    two25Plans[0].roadBins.length === 2 &&
+    two25Plans[0].roadBins.every((bin) => bin.code === "40GP" && bin.kg === 25000 && bin.limitKg === 24000),
+  two25Plans.map((plan) => `${plan.id}:${JSON.stringify(plan.roadBins)}`).join(" | ")
+);
+const piece268 = [{ name: "重件", l: "100", w: "100", h: "100", qty: "1", unitKg: "26800" }];
+const piece268Totals = summarize(piece268);
+const piece268Plans = suggestPlans(piece268Totals.cbm, piece268Totals.kg, { rows: piece268 });
+const piece268Bin = piece268Plans[0] && piece268Plans[0].roadBins.find((bin) => bin.code === "20GP");
+check(
+  "單件 26,800 只進得了 20GP，仍只用 1 櫃",
+  piece268Plans[0] &&
+    piece268Plans[0].id === "20GPx1" &&
+    piece268Plans[0].containerCount === 1 &&
+    piece268Bin &&
+    piece268Bin.kg === 26800 &&
+    piece268Bin.limitKg === 18000 &&
+    formatRoadOverLine(piece268Bin) === "第 1 櫃 20GP 實際 26,800 kg，超過陸運限重 8,800 kg",
+  piece268Plans.map((plan) => `${plan.id}:${JSON.stringify(plan.roadBins)}`).join(" | ")
+);
+const piece20 = [{ name: "一般件", l: "100", w: "100", h: "100", qty: "1", unitKg: "20000" }];
+const piece20Totals = summarize(piece20);
+const piece20Plans = suggestPlans(piece20Totals.cbm, piece20Totals.kg, { rows: piece20 });
+check(
+  "單件 2 萬公斤未超過 40 呎陸運限重，仍是 1 個 40GP",
+  piece20Plans[0] && piece20Plans[0].id === "40GPx1" && piece20Plans[0].roadOver === false,
+  piece20Plans.map((plan) => `${plan.id}:over=${plan.roadOver}`).join(", ")
+);
+const splitRows = [
+  { name: "重件", l: "100", w: "100", h: "100", qty: "1", unitKg: "20000" },
+  { name: "輕貨", l: "80", w: "80", h: "80", qty: "10", unitKg: "1000" },
+];
+const splitTotals = summarize(splitRows);
+const splitPlans = suggestPlans(splitTotals.cbm, splitTotals.kg, { rows: splitRows });
+const split20 = splitPlans.find((plan) => plan.id === "20GPx2");
+check("重件加輕貨合計 3 萬公斤", Math.abs(splitTotals.kg - 30000) < 0.01, String(splitTotals.kg));
+check(
+  "重件所在的 20 呎櫃標出實際貨重",
+  split20 &&
+    split20.roadOver &&
+    split20.roadEstimate === false &&
+    split20.avgCargoKg === 15000 &&
+    split20.roadBins.some((bin) => bin.code === "20GP" && bin.kg >= 20000),
+  split20 ? `${split20.id} avg=${split20.avgCargoKg} ${JSON.stringify(split20.roadBins)}` : splitPlans.map((plan) => plan.id).join(", ")
+);
+const estimatePlan = suggestPlans(10, 40000).find((plan) => plan.counts.some((part) => String(part.code).startsWith("20")) && plan.counts.some((part) => String(part.code).startsWith("40")));
+check(
+  "沒有逐櫃配載時改標平均估算",
+  estimatePlan && estimatePlan.roadOver && estimatePlan.roadEstimate && estimatePlan.roadBins.length === 0,
+  estimatePlan && `${estimatePlan.id} over=${estimatePlan.roadOver} estimate=${estimatePlan.roadEstimate} avg=${estimatePlan.avgCargoKg}`
+);
+ROAD_LIMITS.enabled = false;
+try {
+  const off20 = suggestPlans(10, 20000);
+  const off50 = suggestPlans(10, 50000);
+  const offSmall = suggestPlans(22.87, 1330);
+  check(
+    "關閉陸運後 2 萬公斤回到 1 個 20GP",
+    off20[0] && off20[0].id === "20GPx1" && off20[0].roadEnabled === false,
+    off20[0] && off20[0].id
+  );
+  check("關閉陸運後 5 萬公斤回到 2 個 20GP", off50[0] && off50[0].id === "20GPx2", off50[0] && off50[0].id);
+  check(
+    "關閉陸運後小票剩餘載重回 26870",
+    offSmall[0] && offSmall[0].id === "20GPx1" && offSmall[0].remainKg === 26870,
+    String(offSmall[0] && offSmall[0].remainKg)
+  );
+  const offPiece = suggestPlans(piece25Totals.cbm, piece25Totals.kg, { rows: piece25 });
+  check(
+    "關閉陸運後單件 25 噸回到 1 個 20GP",
+    offPiece[0] && offPiece[0].id === "20GPx1" && offPiece[0].roadEnabled === false,
+    offPiece[0] && offPiece[0].id
+  );
+} finally {
+  ROAD_LIMITS.enabled = true;
+}
 
 check("空明細沒有方案", suggestPlans(0, 0).length === 0);
 check("超大票沒有方案", suggestPlans(2000, 1000).length === 0);
@@ -407,6 +609,14 @@ const overweight = buildLayout(suggestPlans(1, 30000)[0], [
   { name: "超重件", l: "80", w: "80", h: "80", qty: "1", unitKg: "30000" },
 ]);
 check("單件超過一個櫃的載重就留在未排入", overweight.unpacked.length === 1);
+const tooHeavyRows = [{ name: "超重件", l: "80", w: "80", h: "80", qty: "1", unitKg: "30000" }];
+const tooHeavyTotals = summarize(tooHeavyRows);
+const tooHeavyPlans = suggestPlans(tooHeavyTotals.cbm, tooHeavyTotals.kg, { rows: tooHeavyRows });
+check(
+  "單件 30,000 有明細時不配成單一宿主櫃",
+  tooHeavyPlans.every((plan) => !plan.hosts && plan.containerCount !== 1),
+  tooHeavyPlans.map((plan) => plan.id).join(", ") || "沒有方案"
+);
 
 const tenPallets = [957, 945, 945, 940, 941, 930, 919, 885].map((kg, index) => ({
   name: `Pallet #${index + 1}`,

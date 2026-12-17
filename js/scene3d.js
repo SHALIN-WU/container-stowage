@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
-import { centerOfGravity, cogMark, cogText, endHangText, sideOverhangText, stackedHeightText } from "./packer.js?v=2.1";
-import { CONTAINERS } from "./planner.js?v=2.1";
+import { centerOfGravity, cogMark, cogText, endHangText, sideOverhangText, stackedHeightText } from "./packer.js?v=2.2";
+import { CONTAINERS } from "./planner.js?v=2.5";
 
 const EPS = 0.05;
 const SEAM = 0.2;

@@ -886,6 +886,20 @@ tr.is-open td.computed {
 
 .plan-warn { font-weight: 650; }
 
+.plan-road,
+.plan-road-note {
+  margin: 0;
+  color: var(--harbor);
+  font-size: 14px;
+}
+
+.plan-road-alert {
+  margin: 0;
+  color: #b00020;
+  font-size: 14px;
+  font-weight: 700;
+}
+
 .tip-cell { width: 72px; text-align: center; }
 
 .tip-cell input {

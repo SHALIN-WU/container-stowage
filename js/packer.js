@@ -1135,22 +1135,78 @@ function applyBalance(bin, stackable) {
   bin.cog = centerOfGravity(bin);
 }
 
+function assignHostBins(bins, hosts) {
+  const pending = Array.isArray(hosts) ? hosts.map((host) => ({ ...host })) : [];
+  for (const bin of bins) {
+    const index = pending.findIndex((host) => host.code === bin.code);
+    if (index < 0) {
+      bin.hostPieceId = null;
+      continue;
+    }
+    bin.hostPieceId = pending[index].pieceId;
+    pending.splice(index, 1);
+  }
+}
+
+function placeReservedHosts(bins, pieces, allowTip, stackable) {
+  const reserved = new Set();
+  const unpacked = [];
+  for (const bin of bins) {
+    if (!bin.hostPieceId) continue;
+    const item = pieces.find((piece) => piece.id === bin.hostPieceId);
+    if (!item) continue;
+    reserved.add(item.id);
+    if (bin.placed.some((box) => box.item.id === item.id)) continue;
+    if (bin.kg + item.kg > bin.payloadKg + 0.01) {
+      unpacked.push(item);
+      continue;
+    }
+    const spot = findSpot(bin, item, mayTip(item, allowTip), "bridge", stackable, false);
+    if (!spot) unpacked.push(item);
+    else commit(bin, item, spot);
+  }
+  return { reserved, unpacked };
+}
+
+function placeLoose(bins, items, allowTip, stackable, seed) {
+  return placeAll(
+    bins.filter((bin) => !bin.hostPieceId),
+    items,
+    allowTip,
+    "bridge",
+    stackable,
+    seed
+  );
+}
+
 export function buildLayout(plan, rows, options = {}) {
   const stackable = options.stackable !== false;
   const { pieces, notes } = expandPieces(rows);
   const bins = expandBins(plan);
+  assignHostBins(bins, plan.hosts);
   const ordered = [...pieces].sort(
     (left, right) => right.kg - left.kg || right.l * right.w * right.h - left.l * left.w * left.h || left.id - right.id
   );
-  let unpacked = placeAll(bins, ordered, false, "bridge", stackable, false);
-  if (unpacked.length > 0) unpacked = placeAll(bins, unpacked, true, "bridge", stackable, false);
+  const hosted = placeReservedHosts(bins, ordered, false, stackable);
+  const loose = ordered.filter((item) => !hosted.reserved.has(item.id));
+  let unpacked = [...hosted.unpacked, ...placeLoose(bins, loose, false, stackable, false)];
+  if (unpacked.length > 0) {
+    const retried = placeReservedHosts(bins, ordered, true, stackable);
+    const stillLoose = unpacked.filter((item) => !hosted.reserved.has(item.id));
+    unpacked = [...retried.unpacked, ...placeLoose(bins, stillLoose, true, stackable, false)];
+  }
   if (unpacked.length > 0 && stackable) {
     let bestLeft = unpacked;
     let bestSnap = takeSnapshot(bins);
     const tries = pieces.length > 40 ? 8 : 48;
     for (let seed = 1; seed <= tries; seed += 1) {
       resetBins(bins);
-      const left = placeAll(bins, shuffleBySeed(ordered, seed), true, "bridge", true, seed);
+      const again = placeReservedHosts(bins, ordered, true, stackable);
+      const shuffled = shuffleBySeed(
+        ordered.filter((item) => !again.reserved.has(item.id)),
+        seed
+      );
+      const left = [...again.unpacked, ...placeLoose(bins, shuffled, true, stackable, seed)];
       if (left.length < bestLeft.length) {
         bestLeft = left;
         bestSnap = takeSnapshot(bins);
@@ -1163,7 +1219,11 @@ export function buildLayout(plan, rows, options = {}) {
 
   for (const bin of bins) applyBalance(bin, stackable);
   if (stackable && unpacked.length > 0) {
-    unpacked = placeTopStacks(bins, unpacked, true);
+    unpacked = placeTopStacks(
+      bins.filter((bin) => !bin.hostPieceId),
+      unpacked,
+      true
+    );
     for (const bin of bins) {
       if (!bin.placed.some((box) => box.topStacked)) continue;
       if ((bin.kind === "fr" || bin.kind === "ot") && gapShort(bin, LOAD_RULES.lashingGapCm)) bin.lashingShort = true;

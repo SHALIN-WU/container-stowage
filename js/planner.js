@@ -1,4 +1,4 @@
-import { buildLayout, expandPieces } from "./packer.js?v=2.1";
+import { buildLayout, expandPieces } from "./packer.js?v=2.2";
 import { summarize } from "./parser.js?v=2.1";
 
 /**
@@ -10,6 +10,26 @@ export const OOG_LIMITS = {
   otOverHeightCm: 200,
   frOverHeightCm: 200,
   frOverWidthPerSideCm: 150,
+};
+
+/**
+ * 2027/01/01 新制貨重建議值。日後只改這裡。
+ * 40 呎特殊櫃（40OT／40FR）因特殊板架 6 噸較重、空櫃也較重，另設 21 噸。
+ * dual20TotalKg 是 40 呎板台載 2 個 20 呎櫃時，雙櫃含櫃重合計上限，只做提醒。
+ * enabled 設成 false 時，配櫃和方案畫面都回到只用海運額定載重的算法。
+ */
+export const ROAD_LIMITS = {
+  byCode: {
+    "20GP": 18000,
+    "20OT": 18000,
+    "20FR": 18000,
+    "40GP": 24000,
+    "40HQ": 24000,
+    "40OT": 21000,
+    "40FR": 21000,
+  },
+  dual20TotalKg: 22000,
+  enabled: true,
 };
 
 export const CONTAINERS = [
@@ -137,6 +157,71 @@ function generalContainers() {
   return CONTAINERS.filter((item) => item.kind === "general");
 }
 
+const warnedRoadCodes = new Set();
+
+function roadLimitKg(container) {
+  const code = String(container.code || "");
+  const table = ROAD_LIMITS.byCode || {};
+  if (Object.prototype.hasOwnProperty.call(table, code)) return table[code];
+  if (!warnedRoadCodes.has(code)) {
+    warnedRoadCodes.add(code);
+    console.warn(`ROAD_LIMITS.byCode 沒有 ${code || "（空白代碼）"}，陸運限重改用海運額定 ${container.payloadKg} kg`);
+  }
+  return container.payloadKg;
+}
+
+function usablePayload(container) {
+  const rated = container.payloadKg;
+  if (!ROAD_LIMITS.enabled) return rated;
+  const road = roadLimitKg(container);
+  if (road == null) return rated;
+  return Math.min(rated, road);
+}
+
+function roadMeta(counts, kg, rows, stackable, hosts) {
+  if (!ROAD_LIMITS.enabled) return { roadEnabled: false };
+  const classes = [];
+  let has20 = false;
+  for (const part of counts) {
+    const code = String(part.code || "");
+    if (code.startsWith("20")) has20 = true;
+    const limitKg = roadLimitKg(part);
+    if (limitKg == null || classes.some((item) => item.code === code)) continue;
+    classes.push({ code, limitKg });
+  }
+  const containerCount = counts.reduce((sum, part) => sum + part.count, 0);
+  const avgCargoKg = containerCount > 0 ? roundKg(kg / containerCount) : 0;
+  const base = {
+    roadEnabled: true,
+    roadClasses: classes,
+    avgCargoKg,
+    has20,
+    dual20TotalKg: ROAD_LIMITS.dual20TotalKg,
+    roadOver: false,
+    roadEstimate: false,
+    roadBins: [],
+  };
+  if (Array.isArray(rows) && rows.length > 0) {
+    const layout = buildLayout({ counts, hosts }, rows, { stackable });
+    const roadBins = [];
+    for (const bin of layout.containers) {
+      const limitKg = roadLimitKg(bin);
+      if (limitKg == null || !(bin.kg > limitKg + 0.01)) continue;
+      roadBins.push({
+        index: bin.index,
+        code: bin.code,
+        name: bin.name,
+        kg: bin.kg,
+        limitKg,
+      });
+    }
+    return { ...base, roadOver: roadBins.length > 0, roadBins };
+  }
+  const strictLimit = classes.reduce((min, item) => Math.min(min, item.limitKg), Infinity);
+  const roadOver = Number.isFinite(strictLimit) && avgCargoKg > strictLimit + 0.01;
+  return { ...base, roadOver, roadEstimate: roadOver };
+}
+
 function enumerate(totalCbm, totalKg, floorCm2) {
   const found = [];
   const [a, b, c] = generalContainers();
@@ -148,7 +233,7 @@ function enumerate(totalCbm, totalKg, floorCm2) {
         if (containerCount === 0 || containerCount > MAX_CONTAINERS) continue;
 
         const capCbm = n20 * a.cbm + n40 * b.cbm + nHq * c.cbm;
-        const capKg = n20 * a.payloadKg + n40 * b.payloadKg + nHq * c.payloadKg;
+        const capKg = n20 * usablePayload(a) + n40 * usablePayload(b) + nHq * usablePayload(c);
         const capFloor = n20 * a.innerL * a.innerW + n40 * b.innerL * b.innerW + nHq * c.innerL * c.innerW;
         if (capCbm + 1e-6 < totalCbm || capKg + 1e-6 < totalKg) continue;
         if (floorCm2 > 0 && capFloor + 1 < floorCm2) continue;
@@ -221,6 +306,7 @@ function pickGeneral(totalCbm, totalKg, floorCm2, rows, stackable) {
 
   return picked.map((plan, index) => ({
     ...plan,
+    ...roadMeta(plan.counts, kg, rows, stackable),
     id: plan.counts.map((part) => `${part.code}x${part.count}`).join("+"),
     recommended: index === 0,
     volumeUse: plan.capCbm > 0 ? cbm / plan.capCbm : 0,
@@ -366,7 +452,7 @@ function enumerateTyped(rows, stackable, types) {
     for (let nB = 0; nB <= MAX_CONTAINERS; nB += 1) {
       const containerCount = nA + nB;
       if (containerCount === 0 || containerCount > MAX_CONTAINERS) continue;
-      const capKg = nA * a.payloadKg + nB * b.payloadKg;
+      const capKg = nA * usablePayload(a) + nB * usablePayload(b);
       if (capKg + 1e-6 < kg) continue;
       const capFloor = nA * a.innerL * a.innerW + nB * b.innerL * b.innerW;
       if (floorCm2 > 0 && capFloor + 1 < floorCm2) continue;
@@ -403,13 +489,13 @@ function enumerateTyped(rows, stackable, types) {
   return found;
 }
 
-function measureCounts(counts, rows, stackable) {
+function measureCounts(counts, rows, stackable, hosts) {
   const summary = summarize(rows);
   const cbm = round2(summary.cbm);
   const kg = roundKg(summary.kg);
   const floorCm2 = stackable ? 0 : Math.max(0, summary.floorCm2);
   const capCbm = counts.reduce((sum, part) => sum + part.count * (Number(part.cbm) || 0), 0);
-  const capKg = counts.reduce((sum, part) => sum + part.count * part.payloadKg, 0);
+  const capKg = capKgWithHosts(counts, hosts);
   const capFloor = counts.reduce((sum, part) => sum + part.count * part.innerL * part.innerW, 0);
   return {
     counts,
@@ -426,10 +512,11 @@ function measureCounts(counts, rows, stackable) {
   };
 }
 
-function present(counts, index, rows, stackable, reasonItems) {
-  const plan = measureCounts(counts, rows, stackable);
+function present(counts, index, rows, stackable, reasonItems, hosts) {
+  const plan = measureCounts(counts, rows, stackable, hosts);
   const shown = {
     ...plan,
+    ...roadMeta(counts, plan.kg, rows, stackable, hosts),
     id: counts.map((part) => `${part.code}x${part.count}`).join("+"),
     recommended: index === 0,
     volumeUse: plan.capCbm > 0 ? plan.cbm / plan.capCbm : 0,
@@ -438,6 +525,7 @@ function present(counts, index, rows, stackable, reasonItems) {
     remainFloorM2: plan.floorCm2 > 0 ? round2((plan.capFloor - plan.floorCm2) / 10000) : null,
     reasons: formatReasons(reasonItems),
   };
+  if (hosts && hosts.length) shown.hosts = hosts;
   if (counts.some((part) => part.kind === "fr")) {
     shown.spaceByDiagram = true;
     shown.volumeUse = null;
@@ -515,6 +603,160 @@ function compareLoaded(left, right) {
   );
 }
 
+function cbmRank(container) {
+  return container.cbm == null ? Number.POSITIVE_INFINITY : container.cbm;
+}
+
+function admissibleContainers(piece) {
+  const issue = classifyPiece(piece);
+  const pool =
+    issue.kind === "fit"
+      ? generalContainers()
+      : issue.kind === "ot"
+        ? CONTAINERS.filter((item) => item.kind === "ot")
+        : issue.kind === "fr"
+          ? CONTAINERS.filter((item) => item.kind === "fr")
+          : [];
+  if (pool.length === 0) return [];
+  const options = orientationsOf(piece);
+  return pool.filter(
+    (container) => piece.kg <= container.payloadKg + 0.01 && options.some((orientation) => fitsDims(orientation, container))
+  );
+}
+
+function pieceHostChoices(piece) {
+  const fits = admissibleContainers(piece);
+  if (fits.length === 0) return [];
+  const bestLimit = Math.max(...fits.map((container) => roadLimitKg(container)));
+  if (!(piece.kg > bestLimit + 0.01)) return [];
+  return fits
+    .filter((container) => roadLimitKg(container) === bestLimit)
+    .sort((left, right) => cbmRank(left) - cbmRank(right) || left.code.localeCompare(right.code));
+}
+
+function hostRecord(piece, container) {
+  return {
+    code: container.code,
+    pieceId: piece.id,
+    kg: piece.kg,
+    rowIndex: piece.rowIndex,
+  };
+}
+
+function hostVariants(choices) {
+  if (choices.length === 1) return choices[0].options.map((container) => [hostRecord(choices[0].piece, container)]);
+  return [choices.map((item) => hostRecord(item.piece, item.options[0]))];
+}
+
+function rowsWithoutHostPieces(rows, pieces) {
+  const drop = new Map();
+  for (const piece of pieces) drop.set(piece.rowIndex, (drop.get(piece.rowIndex) || 0) + 1);
+  const kept = [];
+  rows.forEach((row, index) => {
+    const used = drop.get(index) || 0;
+    if (used <= 0) {
+      kept.push(row);
+      return;
+    }
+    const left = Number(row.qty) - used;
+    if (left > 0.001) kept.push({ ...row, qty: String(left) });
+  });
+  return kept;
+}
+
+function groupHostCounts(hosts) {
+  const counts = [];
+  for (const host of hosts) {
+    const container = CONTAINERS.find((item) => item.code === host.code);
+    const found = counts.find((part) => part.code === host.code);
+    if (found) found.count += 1;
+    else counts.push({ ...container, count: 1 });
+  }
+  return counts;
+}
+
+function mergeCounts(hostParts, restParts) {
+  const counts = hostParts.map((part) => ({ ...part }));
+  for (const part of restParts) {
+    const found = counts.find((item) => item.code === part.code);
+    if (found) found.count += part.count;
+    else counts.push({ ...part });
+  }
+  return counts;
+}
+
+function capKgWithHosts(counts, hosts) {
+  const pending = (hosts || []).map((host) => ({ code: host.code, kg: host.kg }));
+  let cap = 0;
+  for (const part of counts) {
+    for (let index = 0; index < part.count; index += 1) {
+      const hostIndex = pending.findIndex((host) => host.code === part.code);
+      if (hostIndex >= 0) {
+        cap += Math.min(part.payloadKg, pending[hostIndex].kg);
+        pending.splice(hostIndex, 1);
+      } else cap += usablePayload(part);
+    }
+  }
+  return cap;
+}
+
+function formatRoadKg(value) {
+  return Number(value || 0).toLocaleString("zh-Hant", { maximumFractionDigits: 2 });
+}
+
+export function formatRoadOverLine(bin) {
+  const over = roundKg(Number(bin.kg) - Number(bin.limitKg));
+  return `第 ${bin.index} 櫃 ${bin.code} 實際 ${formatRoadKg(bin.kg)} kg，超過陸運限重 ${formatRoadKg(over)} kg`;
+}
+
+function planWithHosts(rows, stackable) {
+  if (!ROAD_LIMITS.enabled) return null;
+  const { pieces } = expandPieces(rows);
+  const choices = [];
+  for (const piece of pieces) {
+    const options = pieceHostChoices(piece);
+    if (options.length > 0) choices.push({ piece, options });
+  }
+  if (choices.length === 0) return null;
+
+  const variants = hostVariants(choices);
+  const restRows = rowsWithoutHostPieces(
+    rows,
+    choices.map((item) => item.piece)
+  );
+  const reasonItems = analyze(rows).reasonItems;
+  const restSummary = restRows.length ? summarize(restRows) : { cbm: 0, kg: 0, floorCm2: 0 };
+  const restHasCargo = restSummary.cbm > 0 || restSummary.kg > 0;
+  let restPlans = [];
+  if (restHasCargo) {
+    restPlans = suggestPlans(restSummary.cbm, restSummary.kg, {
+      stackable,
+      floorCm2: stackable ? 0 : restSummary.floorCm2,
+      rows: restRows,
+    });
+    if (restPlans.length === 0) return [];
+  }
+
+  const pool = [];
+  const seen = new Set();
+  const bases = restHasCargo ? restPlans : [null];
+  for (const hosts of variants) {
+    const hostParts = groupHostCounts(hosts);
+    for (const rest of bases) {
+      const counts = rest ? mergeCounts(hostParts, rest.counts) : hostParts;
+      const key = counts.map((part) => `${part.code}x${part.count}`).join("+");
+      if (seen.has(key)) continue;
+      const draft = measureCounts(counts, rows, stackable, hosts);
+      draft.hosts = hosts;
+      if (!layoutHoldsAll(draft, rows, stackable)) continue;
+      seen.add(key);
+      pool.push(draft);
+    }
+  }
+  pool.sort(compareLoaded);
+  return pool.slice(0, 3).map((plan, index) => present(plan.counts, index, rows, stackable, reasonItems, plan.hosts));
+}
+
 export function suggestPlans(totalCbm, totalKg, options = {}) {
   const cbm = round2(Number(totalCbm) || 0);
   const kg = roundKg(Number(totalKg) || 0);
@@ -523,8 +765,10 @@ export function suggestPlans(totalCbm, totalKg, options = {}) {
   if (!(cbm > 0) && !(kg > 0)) return [];
 
   const rows = Array.isArray(options.rows) ? options.rows : null;
-  if (rows && rows.length > 0 && analyze(rows).reasonItems.length > 0) {
-    return suggestOutOfGauge(rows, stackable);
+  if (rows && rows.length > 0) {
+    const hosted = planWithHosts(rows, stackable);
+    if (hosted) return hosted;
+    if (analyze(rows).reasonItems.length > 0) return suggestOutOfGauge(rows, stackable);
   }
   return pickGeneral(cbm, kg, floorCm2, rows, stackable);
 }

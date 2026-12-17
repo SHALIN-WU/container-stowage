@@ -1,8 +1,8 @@
 import { LOW_CONFIDENCE, OCR_NOTICE, classifyUpload, convertToItems, fileBadge } from "./convert.js?v=2.1";
-import { buildLayout, canTip, cogText, endHangText, sideOverhangText, stackedHeightText } from "./packer.js?v=2.1";
+import { buildLayout, canTip, cogText, endHangText, sideOverhangText, stackedHeightText } from "./packer.js?v=2.2";
 import { lineMetrics, parseTextItems, summarize } from "./parser.js?v=2.1";
-import { CONTAINERS, planLabel, suggestPlans, unplannedNote } from "./planner.js?v=2.1";
-import { createSceneView } from "./scene3d.js?v=2.1";
+import { CONTAINERS, formatRoadOverLine, planLabel, suggestPlans, unplannedNote } from "./planner.js?v=2.5";
+import { createSceneView } from "./scene3d.js?v=2.5";
 import * as pdfjsLib from "../vendor/pdf.min.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdf.worker.min.mjs", import.meta.url).href;
@@ -749,6 +749,41 @@ function renderPlans() {
   return el("section", { class: "panel" }, children);
 }
 
+function formatTons(kg) {
+  const tons = Number(kg || 0) / 1000;
+  const rounded = Math.round((tons + Number.EPSILON) * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+function roadNotes(plan) {
+  if (!plan.roadEnabled) return [];
+  const classes = plan.roadClasses || [];
+  const limitText = classes.map((item) => `${item.code} ${formatKg(item.limitKg)} kg／櫃`).join("、");
+  const notes = [];
+  if (limitText) notes.push(el("p", { class: "plan-road", text: `陸運限重 ${limitText}` }));
+  notes.push(el("p", { class: "plan-road", text: `每櫃平均貨重 ${formatKg(plan.avgCargoKg)} kg` }));
+  if (plan.roadOver) {
+    const estimate = plan.roadEstimate ? "（平均估算）" : "";
+    notes.push(el("p", {
+      class: "plan-road-alert",
+      text: `超過 2027/01/01 陸運限重，上路需分櫃或另行申請${estimate}`,
+    }));
+    for (const bin of plan.roadBins || []) {
+      notes.push(el("p", {
+        class: "plan-road-alert",
+        text: formatRoadOverLine(bin),
+      }));
+    }
+  }
+  if (plan.has20) {
+    notes.push(el("p", {
+      class: "plan-road-note",
+      text: `若兩個 20 呎櫃同車（40 呎板台），雙櫃含櫃重合計須 ≤ ${formatTons(plan.dual20TotalKg)} 噸`,
+    }));
+  }
+  return notes;
+}
+
 function renderPlan(plan) {
   const selected = plan.id === state.selectedId;
   const limit = fullest(plan);
@@ -781,6 +816,7 @@ function renderPlan(plan) {
       el("h3", { text: planLabel(plan) }),
       plan.reasons && plan.reasons.length ? el("p", { class: "plan-reason", text: plan.reasons.join("；") }) : null,
       plan.reasons && plan.reasons.length ? el("p", { class: "plan-warn", text: "超限貨需另洽船公司與拖車。" }) : null,
+      ...roadNotes(plan),
       el("div", { class: "remain" }, remain),
       plan.volumeUse == null ? null : usageMeter("空間", plan.volumeUse, ""),
       usageMeter("載重", plan.weightUse, limit === "weight" ? "weight" : ""),
